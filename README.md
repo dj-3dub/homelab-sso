@@ -4,7 +4,6 @@
 [![Made with ❤️ in Chicago](https://img.shields.io/badge/Made%20with%20%E2%9D%A4-Chicago-blue)]()
 [![Authentik](https://img.shields.io/badge/IdP-Authentik-6C5CE7)]()
 [![NPM](https://img.shields.io/badge/Reverse%20Proxy-Nginx%20Proxy%20Manager-0A84FF)]()
-[![License](https://img.shields.io/badge/license-MIT-green)]()
 
 > LAN-only Single Sign-On for homelab services using **Authentik**, **Nginx Proxy Manager**, **ForwardAuth**, **Pi-hole**, and a custom **internal CA** for TLS trust inside a private `.lab` and `.pizza` network.
 
@@ -16,11 +15,12 @@
 
 This project transforms a typical homelab into a cohesive, secure identity platform — mirroring enterprise-grade SSO patterns inside a local environment.
 
-- **Authentik** (`https://saml.lab` @ 192.168.2.65) — Central IdP  
+- **Authentik** (`https://saml.lab` @ 192.168.2.69) — Central IdP  
 - **Nginx Proxy Manager (NPM)** (`https://npm.pizza` @ 192.168.2.51) — Entry point  
 - **ForwardAuth Guard** — Protects NPM admin via Authentik login  
-- **Internal CA** — Wildcard certificates for `*.pizza` and `npm.pizza`  
+- **Internal CA** — Certificates for `*.pizza`, `npm.pizza` and `saml.lab`  
 - **Pi-hole** — DNS for `.pizza` and `.lab` domains  
+- **Prometheus** — Metrics, viewed from a separate Grafana VM (192.168.2.60)  
 
 Everything runs **on-prem**, **SSL-secured**, and **documented for reproducibility**.
 
@@ -49,6 +49,7 @@ Goals:
 | **Guard** | ForwardAuth | Enforces SSO before access |
 | **DNS** | Pi-hole | Local resolver for `.pizza` and `.lab` |
 | **PKI** | Internal Root CA | Issues leaf certs with SANs |
+| **Monitoring** | Prometheus, node-exporter, cAdvisor | Metrics for the external Grafana |
 
 ---
 
@@ -58,60 +59,76 @@ Goals:
 [ Client ]
    │
    ▼
-[ Nginx Proxy Manager ] (https://npm.pizza)
+[ Nginx Proxy Manager .51 ]
    │
-   ├──> Reverse proxy to backend services
+   ├──> saml.lab  → [ Authentik .69:9000 ] → Postgres
    │
-   └──> ForwardAuth → [ Authentik Guard ] → [ Authentik IdP (saml.lab) ]
-                                     │
-                                     └──> Redis + Postgres (tokens, sessions)
+   └──> npm.pizza → [ Guard :3000 ] → NPM admin :81 (after login)
+                         │
+                         └──> login check → [ Authentik .69:9443 ]
+
+[ Grafana .60 ] → [ Prometheus .69:9090 ]
 ```
 
 ---
 
 ## 🛠️ Quick Start (for reviewers)
 
-This repo contains **examples** (no secrets). Replace placeholders and adapt to your environment.
+No secrets are committed. Adapt the IPs and hostnames to your environment.
 
-### 1️⃣ NPM Compose (with /ssl mount)
-`npm/docker-compose.yml.example`
+### 1️⃣ Authentik stack (192.168.2.69)
+```bash
+make bootstrap                  # checks tools, creates .env
+./scripts/generate-secrets.sh   # prints values for .env
+nano .env                       # set AUTHENTIK_HOST, PROMETHEUS_LAN_IP and secrets
+make validate
+make up
+make health
+```
+Runs Authentik 2026.11 (server + worker), Postgres, Prometheus, node-exporter and cAdvisor. Redis is no longer needed since Authentik 2025.10.
 
-### 2️⃣ ForwardAuth Guard on :3000
-`npm/guard/docker-compose.yml.example`  
-`npm/guard/nginx.conf.example`
+This is a **fresh install**. An existing older Authentik must be upgraded one major release at a time instead.
 
-### 3️⃣ Authentik Stack
-`authentik/docker-compose.yml.example`  
-Includes Postgres + Redis + Server + Worker.
-
-### 4️⃣ DNS Overrides (Pi-hole)
+### 2️⃣ DNS (Pi-hole)
+Both names point at NPM:
 ```
 npm.pizza → 192.168.2.51
-saml.lab  → 192.168.2.65
+saml.lab  → 192.168.2.51
 ```
 
-### 5️⃣ Cert Requirements
-Leaf cert **must include SANs**:
+### 3️⃣ NPM proxy hosts (192.168.2.51)
+| Domain | Forward to | Options |
+|--------|------------|---------|
+| `saml.lab` | `http://192.168.2.69:9000` | Websockets, SSL |
+| `npm.pizza` | `http://192.168.2.51:3000` | Websockets, SSL |
+
+Create `saml.lab` first, then finish the Authentik setup at `https://saml.lab/if/flow/initial-setup/`.
+
+### 4️⃣ Protect NPM admin with the guard
+1. In Authentik, create an application with a **Proxy Provider** in *Forward auth (single application)* mode, external host `https://npm.pizza`, and assign it to the embedded outpost.
+2. Set up Authentik's certificate as described in [Certificate Management](docs/certificate-management.md).
+3. On the NPM host, copy your root CA to `npm/guard/rootCA.crt.pem`, then run:
+```bash
+cd npm/guard && docker compose up -d
 ```
-DNS: *.pizza
-DNS: npm.pizza
-```
+
+> Port 81 on the NPM host still bypasses the guard. Once SSO works, block it from the LAN with a firewall, keeping a way back in.
+
+### 5️⃣ Grafana (192.168.2.60)
+Add a Prometheus data source with the URL `http://192.168.2.69:9090`. Prometheus has no login, so allow only the Grafana VM to reach that port.
 
 ### 6️⃣ Smoke Tests
 ```bash
-# From NPM host (guard redirect test)
-curl -I http://127.0.0.1:3000/ -H 'Host: npm.pizza'
-
 # From any client (with CA installed)
 curl -I https://npm.pizza
-# Expect: 302 Location: https://saml.lab/outpost.goauthentik.io/start?rd=...
+# Expect: 302 Location: https://npm.pizza/outpost.goauthentik.io/start?rd=...
 ```
 
 ---
 
 ## 🔐 TLS, SANs, and Internal CA
 
-Root CA lives on the NPM host and signs a leaf for `*.pizza` + `npm.pizza`.
+Root CA lives on the NPM host and signs a leaf for `*.pizza`, `npm.pizza` and `saml.lab`. See [Certificate Management](docs/certificate-management.md).
 
 ### Client Trust Setup
 
@@ -126,21 +143,21 @@ sudo update-ca-certificates
 
 ### Live Verification
 ```bash
-cd tools/certpeek
-go mod tidy && go build -o certpeek
-./certpeek npm.pizza:443
+openssl s_client -connect npm.pizza:443 -servername npm.pizza </dev/null | openssl x509 -noout -subject -ext subjectAltName
 ```
 
 ---
 
 ## 🔒 ForwardAuth Concept (Nginx + Authentik)
 
-- NPM forwards unauthenticated requests to `127.0.0.1:3000`.  
-- Guard applies `auth_request /ak_auth`.  
-- If unauthenticated → 401 → redirects to Authentik `/start?rd=...`.  
-- After login, Authentik redirects user back → guard allows access.
+- NPM forwards `npm.pizza` to the guard on port 3000.  
+- The guard checks each request with `auth_request` against Authentik, over verified TLS.  
+- If unauthenticated → 401 → redirect to `/outpost.goauthentik.io/start` **on `npm.pizza`**, which hands over to `saml.lab` for login.  
+- After login, the session cookie is set on `npm.pizza` and the guard allows access.
 
-See `npm/guard/nginx.conf.example` for reference.
+The outpost path has to be served on the protected domain: a cookie for `saml.lab` is never sent to `npm.pizza`.
+
+See `npm/guard/nginx.conf`.
 
 ---
 
@@ -151,9 +168,8 @@ See `npm/guard/nginx.conf.example` for reference.
 | **"self-signed in certificate chain"** | Install internal CA on the client |
 | **"no alternative certificate subject name matches 'npm.pizza'"** | Reissue cert with SANs `*.pizza`, `npm.pizza` |
 | **"Port already in use"** | `sudo ss -tulpn | grep :3000` — stop conflicting process |
-| **"Failed to connect to saml.lab"** | Ensure both `.51` and `.65` use Pi-hole for DNS |
-
-More fixes → `docs/troubleshooting.md`
+| **"Failed to connect to saml.lab"** | Ensure clients use Pi-hole, and that `saml.lab` points at NPM |
+| **Guard returns 500** | Check `docker logs npm-guard`. Usually Authentik is unreachable or its certificate is not trusted |
 
 ---
 
@@ -162,6 +178,7 @@ More fixes → `docs/troubleshooting.md`
 - [ ] Authentik group-based access for NPM Admin  
 - [ ] mTLS between Guard ↔ Authentik  
 - [ ] GitHub Action: auto-render `.dot` → `.png`  
+- [ ] Backup and restore scripts  
 - [ ] Add screenshots (`login`, `NPM UI`, `auth flow`)  
 - [ ] Extend SSO to Grafana, Nextcloud, Portainer, Heimdall  
 

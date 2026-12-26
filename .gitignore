@@ -21,3 +21,23 @@ Thumbs.db
 **/*.pem
 **/*.pfx
 **/*.jks
+
+# Terraform
+*.tfvars
+*.tfstate
+*.tfstate.*
+.terraform/
+
+# Backups
+backups/
+*.bak
+*.backup
+*.dump
+*.sql
+*.tar.gz
+
+# Editor / runtime
+.vscode/
+.idea/
+*.log
+tmp/

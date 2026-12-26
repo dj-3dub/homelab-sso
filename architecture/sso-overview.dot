@@ -10,18 +10,27 @@ digraph G {
 
   subgraph cluster_npm {
     label="NPM Host (.51)"; labelloc="t"; fontsize=12; style="rounded,dashed"; color="#86efac";
-    NPM   [label="Nginx Proxy Manager\n:443 (wildcard *.pizza + SAN npm.pizza)"];
+    NPM   [label="Nginx Proxy Manager\n:443 (*.pizza, npm.pizza, saml.lab)"];
     Guard [label="ForwardAuth Guard (nginx)\n:3000"];
   }
 
   subgraph cluster_idp {
-    label="Authentik VM (.65)"; labelloc="t"; fontsize=12; style="rounded,dashed"; color="#fca5a5";
-    AK [label="Authentik IdP\nhttps://saml.lab"];
+    label="Authentik VM (.69)"; labelloc="t"; fontsize=12; style="rounded,dashed"; color="#fca5a5";
+    AK [label="Authentik IdP\n:9000 / :9443"];
+    DB [label="PostgreSQL"];
+    PR [label="Prometheus\n:9090"];
+  }
+
+  subgraph cluster_grafana {
+    label="Grafana VM (.60)"; labelloc="t"; fontsize=12; style="rounded,dashed"; color="#fcd34d";
+    GF [label="Grafana"];
   }
 
   Browser -> NPM   [label="TLS 443"];
-  NPM     -> Guard [label="Forward → 127.0.0.1:3000"];
-  Guard   -> AK    [label="auth_request /ak_auth (TLS)"];
-  AK      -> Browser [label="Login + callback\nrd=https://npm.pizza/..."];
-  Guard   -> NPM   [label="200/401 + headers"];
+  NPM     -> Guard [label="npm.pizza → :3000"];
+  NPM     -> AK    [label="saml.lab → :9000"];
+  Guard   -> AK    [label="auth_request (verified TLS :9443)"];
+  Guard   -> NPM   [label="admin UI :81 after login"];
+  AK      -> DB;
+  GF      -> PR    [label="queries"];
 }
