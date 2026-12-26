@@ -3,12 +3,15 @@ services:
     image: nginx:alpine
     container_name: npm-guard
     restart: unless-stopped
-    ports:
-      - "3000:3000"   # change if 3000 is occupied
+    # Host networking, so that 127.0.0.1:81 is NPM's admin port.
+    # Listens on port 3000 of the host.
+    network_mode: host
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      # Your internal root CA (certificate only, never the key)
+      - ./rootCA.crt.pem:/etc/nginx/rootCA.crt.pem:ro
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/ || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/guard-health || exit 1"]
       interval: 10s
       timeout: 3s
       retries: 10
